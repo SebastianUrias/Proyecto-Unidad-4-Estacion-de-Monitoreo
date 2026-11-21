@@ -1,7 +1,30 @@
 INCLUDE c:\Users\sebas\.antigravity-ide\extensions\istareatscreens.masm-runner-1.0.0-universal\native\irvine\Irvine32.inc
+
 GetLogicalDrives PROTO
+
+GetFileAttributesA PROTO,
+    lpFileName: PTR BYTE
+
+GetPrivateProfileStringA PROTO,
+    lpAppName:PTR BYTE,
+    lpkeyName:PTR BYTE,
+    lpDefault:PTR BYTE,
+    lpReturnedString:PTR BYTE,
+    nSize:DWORD,
+    lpFileName:PTR BYTE
+
+GetPrivateProfileIntA PROTO,
+    lpAppName:PTR BYTE,
+    lpkeyName:PTR BYTE,
+    nDefault:DWORD,
+    lpFileName:PTR BYTE
+
+INVALID_FILE_ATTRIBUTES EQU 0FFFFFFFFh
+ESPERA_MONTAJE_MS EQU 250
+
 ; el intervalo de revision
 INTERVALO_SONDEO EQU 300
+
 FILA_ESTADO EQU 0
 COLOR_ESPERA EQU lightGray + (black * 16)
 COLOR_DETECTADA EQU cyan + (black * 16)
@@ -31,6 +54,13 @@ mMostrarEstado MACRO color, mensaje
     call MostrarEstado
 ENDM
 
+; Rempleza la 'X' inicial de las tres rutas con la letra detectada
+mAsignarLetrasRutas MACRO letraReg
+    mov rutaSensorIni, letraReg
+    mov rutaLecturasCsv, letraReg
+    mov rutaResultadosCsv, letraReg
+ENDM
+
 .data
 lineaBlanca BYTE 78 DUP(' '), 0
 msgEsperando BYTE "Esperando memoria USB...", 0
@@ -47,6 +77,20 @@ mascaraActual DWORD 0
 nuevasUnidades DWORD 0
 bitUnidadActiva DWORD 0
 letraUnidad BYTE 0
+; rutas dinamicas
+rutaSensorIni BYTE "X:\sensor.ini", 0
+rutaLecturasCsv BYTE "X:\lecturas.csv", 0
+rutaResultadosCsv BYTE "X:\resultados.csv", 0 
+
+; seccion y claves de sensor.ini
+iniSeccion BYTE "sensor", 0
+iniClaveSitio BYTE "SITIO", 0
+iniClaveInterv BYTE "INTERVALO_MS", 0
+cadenaVacia BYTE 0
+
+; Valores leidos de sensor.ini
+nombreSitio BYTE 64 dup(0)
+intervaloMS DWORD 0
 .code
 main PROC
     call Clrscr
@@ -68,11 +112,8 @@ sondearUSB:
     mPrepararLineaColor COLOR_DETECTADA
     mov edx, OFFSET msgDetectada
     call WriteString
-    mov al, letraUnidad
-    call writeChar
-    mov al, ':'
-    call writeChar
-
+    mov edx, OFFSET nombreSitio
+    call WriteString
     ; Mantener el estado hasta que se retire la memoria
     call EsperarRetiroUSB
     jmp bucleEspera
@@ -118,14 +159,25 @@ DetectarNuevaUnidad PROC USES ebx ecx edx
     cmp nuevasUnidades, 0
     je noHayNueva
 
-    ; Buscar el primer bit encendido
+    ; pausa mientras windows monta el volumen USB
+    INVOKE Sleep, ESPERA_MONTAJE_MS
+
+
+    ; Buscar una unidad nueva que tenga sensor.ini valido
     mov ebx, 1
     xor ecx, ecx
 
 buscarBit:
     test nuevasUnidades, ebx
-    jnz encontrada
-    
+    jz siguienteBit
+
+    mov eax,ecx
+    add al, 'A'
+    call CargarPerfilSensor
+    cmp eax, 1
+    je encontrada
+
+siguienteBit:
     shl ebx, 1
     inc ecx
     cmp ecx, 26
@@ -144,6 +196,45 @@ encontrada:
     mov letraUnidad, al
     ret
 DetectarNuevaUnidad ENDP
+
+CargarPerfilSensor PROC USES ecx edx
+    mAsignarLetrasRutas al
+
+    ; comprobar que X:\sensor.ini existe y no sea carpeta
+    INVOKE GetFileAttributesA, OFFSET rutaSensorIni
+    cmp eax, INVALID_FILE_ATTRIBUTES
+    je perfilInvalido
+    test eax, FILE_ATTRIBUTE_DIRECTORY
+    jnz perfilInvalido
+
+    ; leer sitio de sensor
+    INVOKE GetPrivateProfileStringA,
+        OFFSET iniSeccion,
+        OFFSET iniClaveSitio,
+        OFFSET cadenaVacia,
+        OFFSET nombreSitio,
+        SIZEOF nombreSitio,
+        OFFSET rutaSensorIni
+    cmp eax, 0
+    je perfilInvalido
+
+    ; leer intervalo ms de sensor
+    INVOKE GetPrivateProfileIntA,
+        OFFSET iniSeccion,
+        OFFSET iniClaveInterv,
+        0,
+        OFFSET rutaSensorIni
+    cmp eax, 0
+    jle perfilInvalido
+    mov intervaloMS, eax
+
+    mov eax, 1
+    ret
+
+perfilInvalido:
+    xor eax, eax
+    ret    
+CargarPerfilSensor ENDP
 
 ; Bloquea hasta que el bit de bitUnidadActiva vuelve a 0 
 EsperarRetiroUSB PROC USES eax ecx edx
