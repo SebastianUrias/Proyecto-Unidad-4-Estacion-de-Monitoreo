@@ -32,6 +32,9 @@ TAM_BUFFER_CSV EQU 4096
 ; maximo de caracteres por linea del csv
 TAM_LINEA EQU 64
 
+; espacio para el archivo resultados
+TAM_BUFFER_RES EQU 8192
+
 FILA_ESTADO EQU 0
 COLOR_ESPERA EQU lightGray + (black * 16)
 COLOR_DETECTADA EQU cyan + (black * 16)
@@ -83,6 +86,12 @@ mMostrarLectura MACRO numero, cadenaTemp
     call WriteString
 ENDM
 
+; agrega una cadena terminada en 0 al final de bufferResultados
+mAgregarResultado MACRO etiquetaCadena
+    mov edx, OFFSET etiquetaCadena
+    call AgregarCadenaResultados
+ENDM
+
 .data
 lineaBlanca BYTE 78 DUP(' '), 0
 msgEsperando BYTE "Esperando memoria USB...", 0
@@ -122,6 +131,15 @@ bufferLecturas BYTE TAM_BUFFER_CSV DUP (0)
 lineaActual BYTE TAM_LINEA DUP(0)
 numLectura DWORD 0
 
+; generacio y escritura de resultados.csv
+encabezadoResultado BYTE "sitio,numero,temperatura_c", 0Dh, 0Ah, 0
+fmtFilaResultado BYTE "%s,%u,%s", 0Dh, 0Ah, 0
+harchivoResultados DWORD INVALID_HANDLE_VALUE
+bufferResultados BYTE TAM_BUFFER_RES DUP(0)
+bytesResultados DWORD 0
+bytesEscritos DWORD 0
+lineaResultado BYTE 128 DUP(0)
+
 .code
 main PROC
     call Clrscr
@@ -160,12 +178,20 @@ sondearUSB:
     cmp eax, 0
     je errorLecturaCSV
 
-    ; Etapa 5 
+    ; Etapa 5 Guardar en resultados.csv
+    call GuardarResultadosCSV
+    cmp eax, 0
+    je errorEscrituraCSV
+    
     mMostrarEstado COLOR_FINAL, msgFinal
     jmp esperarRetiro
 
 errorLecturaCSV:
     mMostrarEstado COLOR_ERROR, msgErrAbrir
+    jmp esperarRetiro
+
+errorEscrituraCSV:
+    mMostrarEstado COLOR_ERROR, msgErrEscribir
 
 esperarRetiro:
     ; Etapa 6 se mantiene el estado final o error hasta que se retira la USB
@@ -456,6 +482,10 @@ leerEncabezado:
         OFFSET lineaActual, 
         OFFSET encabezadoEsperado
     jne csvInvalido
+
+    ; inicializar el buffer de resultados.csv
+    mov bytesResultados, 0
+    mAgregarResultado encabezadoResultado
     mov numLectura, 0
 
 siguienteLectura:
@@ -465,6 +495,16 @@ siguienteLectura:
 
     inc numLectura
     mMostrarLectura numLectura, lineaActual
+
+    ; formatear "sitio, numero, temperatura_c" y agregar al buffer
+    INVOKE wsprintf,
+        OFFSET lineaResultado,
+        OFFSET fmtFilaResultado,
+        OFFSET nombreSitio,
+        numLectura,
+        OFFSET lineaActual
+    mAgregarResultado lineaResultado
+
     INVOKE Sleep, intervaloMS
     jmp siguienteLectura
 
@@ -476,5 +516,76 @@ csvInvalido:
     xor eax, eax
     ret
 ProcesarLecturasCSV ENDP
+
+; recibe edx con una cadena terminada en 0
+; copia la cadena al final de bufferResultados y actualiza
+; bytesResultados sin rebasar TAM_BUFFER_RES
+AgregarCadenaResultados PROC USES eax edx edi
+    mov edi, OFFSET bufferResultados
+    add edi, bytesResultados
+
+copiarCharRes:
+    mov al, [edx]
+    cmp al, 0
+    je finCopiaRes
+    mov [edi], al
+    inc edx
+    inc edi
+    inc bytesResultados
+    jmp copiarCharRes
+
+finCopiaRes:
+    ret
+
+AgregarCadenaResultados ENDP
+
+; guarda o remplaza resultados.csv
+; escribe en bufferResultados con WriteFile, cierra el handle
+; y verifica que bytesEscritos sea igual a bytesResultados
+; retorna en EAX 1 si es un exito y 0 si hubo error
+GuardarResultadosCSV PROC USES ebx ecx edx
+    mov bytesEscritos, 0
+    mov harchivoResultados, INVALID_HANDLE_VALUE
+
+    INVOKE CreateFile,
+        OFFSET rutaResultadosCsv,
+        GENERIC_WRITE,
+        0,
+        NULL,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    cmp eax, INVALID_HANDLE_VALUE
+    je errorEscribirCSV
+    mov harchivoResultados, eax
+
+    INVOKE WriteFile,
+        harchivoResultados,
+        OFFSET bufferResultados,
+        bytesResultados,
+        OFFSET bytesEscritos,
+        NULL
+    ; guarda el exito o error
+    mov ebx, eax
+
+    ; cierra el handle
+    INVOKE CloseHandle, harchivoResultados
+    mov harchivoResultados, INVALID_HANDLE_VALUE
+
+    cmp ebx, 0
+    je errorEscribirCSV
+
+    ; comprobar que se guardaron los bytes previstos
+    mov eax, bytesEscritos
+    cmp eax, bytesResultados
+    jne errorEscribirCSV
+
+    mov eax, 1
+    ret
+
+errorEscribirCSV:
+    xor eax, eax
+    ret
+GuardarResultadosCSV ENDP
 
 end main
