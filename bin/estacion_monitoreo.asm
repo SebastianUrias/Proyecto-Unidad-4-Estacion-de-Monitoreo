@@ -19,11 +19,18 @@ GetPrivateProfileIntA PROTO,
     nDefault:DWORD,
     lpFileName:PTR BYTE
 
+; el equivalente al -1, si al leer el archivo no existe se regresa un -1 y utilizo esto para comparar dicho caso
 INVALID_FILE_ATTRIBUTES EQU 0FFFFFFFFh
 ESPERA_MONTAJE_MS EQU 250
 
 ; el intervalo de revision
 INTERVALO_SONDEO EQU 300
+
+PAUSA_ESTADO_MS EQU 1000
+; MAXIMO DE BYTES A LEER EN EL ARCHIVO lecturas.csv
+TAM_BUFFER_CSV EQU 4096
+; maximo de caracteres por linea del csv
+TAM_LINEA EQU 64
 
 FILA_ESTADO EQU 0
 COLOR_ESPERA EQU lightGray + (black * 16)
@@ -61,6 +68,21 @@ mAsignarLetrasRutas MACRO letraReg
     mov rutaResultadosCsv, letraReg
 ENDM
 
+; muestra "lectura (numero): (temperatura) C" en verde claro sobre negro
+mMostrarLectura MACRO numero, cadenaTemp
+    mPrepararLineaColor COLOR_LECTURA
+    mov edx, OFFSET msgLecturaPref
+    call WriteString
+    mov eax, numero
+    call writeDec
+    mov edx, OFFSET msgDosPuntos
+    call WriteString
+    mov edx, OFFSET cadenaTemp
+    call WriteString
+    mov edx, OFFSET msgUnidadC
+    call WriteString
+ENDM
+
 .data
 lineaBlanca BYTE 78 DUP(' '), 0
 msgEsperando BYTE "Esperando memoria USB...", 0
@@ -91,6 +113,15 @@ cadenaVacia BYTE 0
 ; Valores leidos de sensor.ini
 nombreSitio BYTE 64 dup(0)
 intervaloMS DWORD 0
+
+; lectura de lecturas.csv valga la redundancia
+encabezadoEsperado BYTE "temperatura_c", 0
+hArchivoLecturas DWORD INVALID_HANDLE_VALUE
+bytesLeidos DWORD 0
+bufferLecturas BYTE TAM_BUFFER_CSV DUP (0)
+lineaActual BYTE TAM_LINEA DUP(0)
+numLectura DWORD 0
+
 .code
 main PROC
     call Clrscr
@@ -100,6 +131,7 @@ main PROC
     mov mascaraAnterior, eax
 
 bucleEspera:
+    ; Estapa 1 ESPERAR
     mMostrarEstado COLOR_ESPERA, msgEsperando
 
 sondearUSB:
@@ -108,13 +140,35 @@ sondearUSB:
     cmp al, 0
     je sondearUSB
 
-    ; mostrar la letra de la unidad detectada
+    ; Etapa 2 se detecto el usb con sensor.ini valido
     mPrepararLineaColor COLOR_DETECTADA
     mov edx, OFFSET msgDetectada
     call WriteString
     mov edx, OFFSET nombreSitio
     call WriteString
-    ; Mantener el estado hasta que se retire la memoria
+    INVOKE Sleep, PAUSA_ESTADO_MS
+
+    ; Etapa 3 abir y leer lecturas.csv
+    mMostrarEstado COLOR_LEYENDO, msgLeyendo
+    call AbirYLeerCSV
+    cmp eax, 0
+    je errorLecturaCSV
+    INVOKE Sleep, PAUSA_ESTADO_MS
+
+    ; Etapa 4 mostrar la lecturas en el mismo renglon
+    call ProcesarLecturasCSV
+    cmp eax, 0
+    je errorLecturaCSV
+
+    ; Etapa 5 
+    mMostrarEstado COLOR_FINAL, msgFinal
+    jmp esperarRetiro
+
+errorLecturaCSV:
+    mMostrarEstado COLOR_ERROR, msgErrAbrir
+
+esperarRetiro:
+    ; Etapa 6 se mantiene el estado final o error hasta que se retira la USB
     call EsperarRetiroUSB
     jmp bucleEspera
 main ENDP
@@ -250,4 +304,177 @@ esperandoRetiro:
     mov letraUnidad, 0
     ret
 EsperarRetiroUSB ENDP
+
+; abre X:\lecturas.csv con CreateFile y lee con ReadFile
+; registra los bytes leidos y cierra el handle
+; retorna en eax 1 si tuvo exito y 0 si hubo error
+AbirYLeerCSV PROC USES ebx ecx edx
+    mov bytesLeidos, 0
+    mov hArchivoLecturas, INVALID_HANDLE_VALUE
+
+    INVOKE CreateFile,
+        OFFSET rutaLecturasCsv,
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL
+    cmp eax, INVALID_HANDLE_VALUE
+    je errorAbrirCSV
+    mov hArchivoLecturas, eax
+
+    INVOKE ReadFile,
+        hArchivoLecturas,
+        OFFSET bufferLecturas,
+        TAM_BUFFER_CSV,
+        OFFSET bytesLeidos,
+        NULL
+    ; se guarda si se tuvo exito o no    
+    mov ebx, eax
+
+    ; cerrar el archivo
+    INVOKE CloseHandle, hArchivoLecturas
+    mov hArchivoLecturas, INVALID_HANDLE_VALUE
+
+    ; se compara para ver si fallo
+    cmp ebx,0
+    je errorAbrirCSV
+    ; se comprueba si esta vacio
+    cmp bytesLeidos, 0
+    je errorAbrirCSV
+
+    mov eax, 1
+    ret
+
+errorAbrirCSV:
+    xor eax, eax
+    ret
+AbirYLeerCSV ENDP
+
+; se recibe ESI que es el puntero en bufferLecturas, EBX el fin exacto
+; copia la siguiente linea no vacia en linea actual y avanza ESI
+; retorna en EAX 1 si obtuvo la linea y 0 si llego al final
+LeerLineaCSV PROC USES ecx edi
+buscarInicio:
+    cmp esi, ebx
+    jae finBuffer
+
+    mov al, [esi]
+    ; CR
+    cmp al, 0Dh
+    je saltarBasura
+    ; Lf
+    cmp al, 0Ah
+    je saltarBasura
+    cmp al, ' '
+    je saltarBasura
+    cmp al, TAB
+    je saltarBasura
+    jmp copiarLinea
+
+saltarBasura:
+    inc esi
+    jmp buscarInicio
+
+copiarLinea:
+    mov edi, OFFSET lineaActual
+    xor ecx, ecx
+
+bucleCopia:
+    cmp esi, ebx
+    jae terminarLinea
+    mov al, [esi]
+    cmp al, 0Dh
+    je terminarLinea
+    cmp al, 0Ah
+    je terminarLinea
+
+    ; para evitar el desbordamiento
+    cmp ecx, TAM_LINEA - 1
+    jae avanzarSinGuardar
+    mov [edi], al
+    inc edi
+    inc ecx
+
+avanzarSinGuardar:
+    inc esi
+    jmp bucleCopia
+
+terminarLinea:
+    ; recorta espacios o tabs al final de la llamada
+recortarFinal:
+    cmp ecx, 0
+    je buscarInicio
+    dec edi
+    mov al, [edi]
+    cmp al, ' '
+    je quitarUltimo
+    cmp al, TAB
+    je quitarUltimo
+    inc edi
+    jmp cerrarCadena
+
+quitarUltimo:
+    dec ecx
+    jmp recortarFinal
+
+cerrarCadena:
+    mov BYTE PTR [edi], 0
+    mov eax, 1
+    ret
+
+finBuffer:
+    xor eax, eax
+    ret
+LeerLineaCSV ENDP
+
+; valida el encabezado "temperatura_c" y muestra cada lectura
+; retorna en EAX 1 si es valido y 0 si el encabezado no coincide
+ProcesarLecturasCSV PROC USES ebx ecx edx esi
+    mov esi, OFFSET bufferLecturas
+    mov ebx, esi
+    ; limite exacto de ReadFile
+    add ebx, bytesLeidos
+
+    cmp bytesLeidos, 3
+    jb leerEncabezado
+    cmp BYTE PTR [esi], 0EFh
+    jne leerEncabezado
+    cmp BYTE PTR [esi + 1], 0BBh
+    jne leerEncabezado
+    cmp BYTE PTR [esi + 2], 0BFh
+    jne leerEncabezado
+    add esi, 3
+
+leerEncabezado:
+    call LeerLineaCSV
+    cmp eax, 0
+    je csvInvalido
+
+    INVOKE Str_compare, 
+        OFFSET lineaActual, 
+        OFFSET encabezadoEsperado
+        jne csvInvalido
+    mov numLectura, 0
+
+siguienteLectura:
+    call LeerLineaCSV
+    cmp eax, 0
+    je finLecturas
+
+    inc numLectura
+    mMostrarLectura numLectura, lineaActual
+    INVOKE Sleep, intervaloMS
+    jmp siguienteLectura
+
+finLecturas:
+    mov eax, 1
+    ret
+
+csvInvalido:
+    xor eax, eax
+    ret
+ProcesarLecturasCSV ENDP
+
 end main
