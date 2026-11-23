@@ -1,4 +1,4 @@
-INCLUDE c:\Users\sebas\.antigravity-ide\extensions\istareatscreens.masm-runner-1.0.0-universal\native\irvine\Irvine32.inc
+INCLUDE c:\Users\sebas\.vscode\extensions\istareatscreens.masm-runner-1.0.0\native\irvine\Irvine32.inc
 
 GetLogicalDrives PROTO
 
