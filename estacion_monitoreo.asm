@@ -1,4 +1,5 @@
 INCLUDE Irvine32.inc
+OPTION CASEMAP:NONE
 
 GetLogicalDrives PROTO
 
@@ -18,6 +19,23 @@ GetPrivateProfileIntA PROTO,
     lpkeyName:PTR BYTE,
     nDefault:DWORD,
     lpFileName:PTR BYTE
+
+; Procedimientos exportados para el coordinador en C (STDCALL)
+InicializarEstacion PROTO STDCALL
+MostrarEstadoCodigo PROTO STDCALL, codigoEstado:DWORD
+DetectarNuevaUnidad PROTO STDCALL
+AbrirYLeerCSV PROTO STDCALL
+ProcesarLecturasCSV PROTO STDCALL
+GuardarResultadosCSV PROTO STDCALL
+EsperarRetiroUSB PROTO STDCALL
+
+; Codigos de estado compartidos con main.c
+ESTADO_ESPERA         EQU 1
+ESTADO_DETECTADA      EQU 2
+ESTADO_LEYENDO        EQU 3
+ESTADO_FINAL          EQU 4
+ESTADO_ERROR_ABRIR    EQU 5
+ESTADO_ERROR_ESCRIBIR EQU 6
 
 ; el equivalente al -1, si al leer el archivo no existe se regresa un -1 y utilizo esto para comparar dicho caso
 INVALID_FILE_ATTRIBUTES EQU 0FFFFFFFFh
@@ -77,7 +95,7 @@ mMostrarLectura MACRO numero, cadenaTemp
     mov edx, OFFSET msgLecturaPref
     call WriteString
     mov eax, numero
-    call writeDec
+    call WriteDec
     mov edx, OFFSET msgDosPuntos
     call WriteString
     mov edx, OFFSET cadenaTemp
@@ -141,63 +159,69 @@ bytesEscritos DWORD 0
 lineaResultado BYTE 128 DUP(0)
 
 .code
-main PROC
+;-------------------------------------------------------
+; InicializarEstacion
+; Limpia la consola y registra la mascara inicial de
+; unidades disponibles antes de iniciar el sondeo.
+;-------------------------------------------------------
+InicializarEstacion PROC STDCALL USES eax ecx edx
     call Clrscr
-
-    ; Registrar ls unidades que ya existen al iniciar el programa
     INVOKE GetLogicalDrives
     mov mascaraAnterior, eax
+    ret
+InicializarEstacion ENDP
 
-bucleEspera:
-    ; Estapa 1 ESPERAR
+;-------------------------------------------------------
+; MostrarEstadoCodigo
+; Recibe codigoEstado por la pila (STDCALL) desde C y
+; actualiza el renglon fijo de consola con su color.
+;-------------------------------------------------------
+MostrarEstadoCodigo PROC STDCALL USES eax ecx edx,
+    codigoEstado:DWORD
+
+    mov eax, codigoEstado
+    cmp eax, ESTADO_ESPERA
+    je mostrarEspera
+    cmp eax, ESTADO_DETECTADA
+    je mostrarDetectada
+    cmp eax, ESTADO_LEYENDO
+    je mostrarLeyendo
+    cmp eax, ESTADO_FINAL
+    je mostrarFinal
+    cmp eax, ESTADO_ERROR_ABRIR
+    je mostrarErrAbrir
+    cmp eax, ESTADO_ERROR_ESCRIBIR
+    je mostrarErrEscribir
+    ret
+
+mostrarEspera:
     mMostrarEstado COLOR_ESPERA, msgEsperando
+    ret
 
-sondearUSB:
-    INVOKE Sleep, INTERVALO_SONDEO
-    call DetectarNuevaUnidad
-    cmp al, 0
-    je sondearUSB
-
-    ; Etapa 2 se detecto el usb con sensor.ini valido
+mostrarDetectada:
     mPrepararLineaColor COLOR_DETECTADA
     mov edx, OFFSET msgDetectada
     call WriteString
     mov edx, OFFSET nombreSitio
     call WriteString
-    INVOKE Sleep, PAUSA_ESTADO_MS
+    ret
 
-    ; Etapa 3 abir y leer lecturas.csv
+mostrarLeyendo:
     mMostrarEstado COLOR_LEYENDO, msgLeyendo
-    call AbirYLeerCSV
-    cmp eax, 0
-    je errorLecturaCSV
-    INVOKE Sleep, PAUSA_ESTADO_MS
+    ret
 
-    ; Etapa 4 mostrar la lecturas en el mismo renglon
-    call ProcesarLecturasCSV
-    cmp eax, 0
-    je errorLecturaCSV
-
-    ; Etapa 5 Guardar en resultados.csv
-    call GuardarResultadosCSV
-    cmp eax, 0
-    je errorEscrituraCSV
-    
+mostrarFinal:
     mMostrarEstado COLOR_FINAL, msgFinal
-    jmp esperarRetiro
+    ret
 
-errorLecturaCSV:
+mostrarErrAbrir:
     mMostrarEstado COLOR_ERROR, msgErrAbrir
-    jmp esperarRetiro
+    ret
 
-errorEscrituraCSV:
+mostrarErrEscribir:
     mMostrarEstado COLOR_ERROR, msgErrEscribir
-
-esperarRetiro:
-    ; Etapa 6 se mantiene el estado final o error hasta que se retira la USB
-    call EsperarRetiroUSB
-    jmp bucleEspera
-main ENDP
+    ret
+MostrarEstadoCodigo ENDP
 
 ; Borra el renglon completo con fondo negro, elimina caractares sobrantes
 ; y el fondo azul de "Leyendo" y deja el cursor en (0, FILA_ESTADO)
@@ -222,7 +246,7 @@ MostrarEstado ENDP
 ; Compara getlogicaldrives contra mascaraAnterior
 ; si aparece una unidad nueva, guarda bitUnidadActiva y 
 ; letraUnidad y retorna la letra en AL, si no AL = 0
-DetectarNuevaUnidad PROC USES ebx ecx edx
+DetectarNuevaUnidad PROC STDCALL USES ebx ecx edx
     INVOKE GetLogicalDrives
     mov mascaraActual, eax
 
@@ -317,7 +341,7 @@ perfilInvalido:
 CargarPerfilSensor ENDP
 
 ; Bloquea hasta que el bit de bitUnidadActiva vuelve a 0 
-EsperarRetiroUSB PROC USES eax ecx edx
+EsperarRetiroUSB PROC STDCALL USES eax ecx edx
 esperandoRetiro:
     INVOKE Sleep, INTERVALO_SONDEO
     INVOKE GetLogicalDrives
@@ -334,7 +358,7 @@ EsperarRetiroUSB ENDP
 ; abre X:\lecturas.csv con CreateFile y lee con ReadFile
 ; registra los bytes leidos y cierra el handle
 ; retorna en eax 1 si tuvo exito y 0 si hubo error
-AbirYLeerCSV PROC USES ebx ecx edx
+AbrirYLeerCSV PROC STDCALL USES ebx ecx edx
     mov bytesLeidos, 0
     mov hArchivoLecturas, INVALID_HANDLE_VALUE
 
@@ -376,7 +400,7 @@ AbirYLeerCSV PROC USES ebx ecx edx
 errorAbrirCSV:
     xor eax, eax
     ret
-AbirYLeerCSV ENDP
+AbrirYLeerCSV ENDP
 
 ; se recibe ESI que es el puntero en bufferLecturas, EBX el fin exacto
 ; copia la siguiente linea no vacia en linea actual y avanza ESI
@@ -457,7 +481,7 @@ LeerLineaCSV ENDP
 
 ; valida el encabezado "temperatura_c" y muestra cada lectura
 ; retorna en EAX 1 si es valido y 0 si el encabezado no coincide
-ProcesarLecturasCSV PROC USES ebx ecx edx esi
+ProcesarLecturasCSV PROC STDCALL USES ebx ecx edx esi
     mov esi, OFFSET bufferLecturas
     mov ebx, esi
     ; limite exacto de ReadFile
@@ -528,6 +552,8 @@ copiarCharRes:
     mov al, [edx]
     cmp al, 0
     je finCopiaRes
+    cmp bytesResultados, TAM_BUFFER_RES
+    jae finCopiaRes
     mov [edi], al
     inc edx
     inc edi
@@ -543,7 +569,7 @@ AgregarCadenaResultados ENDP
 ; escribe en bufferResultados con WriteFile, cierra el handle
 ; y verifica que bytesEscritos sea igual a bytesResultados
 ; retorna en EAX 1 si es un exito y 0 si hubo error
-GuardarResultadosCSV PROC USES ebx ecx edx
+GuardarResultadosCSV PROC STDCALL USES ebx ecx edx
     mov bytesEscritos, 0
     mov harchivoResultados, INVALID_HANDLE_VALUE
 
@@ -588,4 +614,4 @@ errorEscribirCSV:
     ret
 GuardarResultadosCSV ENDP
 
-end main
+END

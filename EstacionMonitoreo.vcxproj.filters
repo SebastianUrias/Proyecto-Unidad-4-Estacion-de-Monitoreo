@@ -7,6 +7,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="main.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <MASM Include="estacion_monitoreo.asm">
       <Filter>Source Files</Filter>
     </MASM>
