@@ -1,0 +1,40 @@
+{
+  "version": "2.0.0",
+  "options": {
+    "shell": {
+      "executable": "powershell.exe",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+    }
+  },
+  "tasks": [
+    {
+      "label": "Compilar y ejecutar (C + MASM)",
+      "type": "shell",
+      "command": "$vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\\Installer\\vswhere.exe'; if (-not (Test-Path $vswhere)) { Write-Error 'No se encontro Visual Studio Installer (vswhere.exe).'; exit 1 }; $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\\**\\Bin\\MSBuild.exe' | Select-Object -First 1; if (-not $msbuild) { Write-Error 'No se encontro MSBuild con herramientas de C++. Instala Build Tools para Visual Studio con la carga Desarrollo para el escritorio con C++.'; exit 1 }; $ver = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion | Select-Object -First 1; $buildArgs = @('EstacionMonitoreo.sln', '/p:Configuration=Debug', '/p:Platform=Win32', '/m', '/nologo'); if ($ver -like '17.*') { $buildArgs += '/p:PlatformToolset=v143' }; & $msbuild @buildArgs; if ($LASTEXITCODE -eq 0) { .\\Debug\\EstacionMonitoreo.exe } else { exit $LASTEXITCODE }",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true,
+        "clear": true
+      },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "Solo compilar (MSBuild x86)",
+      "type": "shell",
+      "command": "$vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\\Installer\\vswhere.exe'; if (-not (Test-Path $vswhere)) { Write-Error 'No se encontro Visual Studio Installer (vswhere.exe).'; exit 1 }; $msbuild = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\\**\\Bin\\MSBuild.exe' | Select-Object -First 1; if (-not $msbuild) { Write-Error 'No se encontro MSBuild con herramientas de C++. Instala Build Tools para Visual Studio con la carga Desarrollo para el escritorio con C++.'; exit 1 }; $ver = & $vswhere -latest -prerelease -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion | Select-Object -First 1; $buildArgs = @('EstacionMonitoreo.sln', '/p:Configuration=Debug', '/p:Platform=Win32', '/m', '/nologo'); if ($ver -like '17.*') { $buildArgs += '/p:PlatformToolset=v143' }; & $msbuild @buildArgs; exit $LASTEXITCODE",
+      "group": "build",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": false,
+        "clear": true
+      },
+      "problemMatcher": "$msCompile"
+    }
+  ]
+}
