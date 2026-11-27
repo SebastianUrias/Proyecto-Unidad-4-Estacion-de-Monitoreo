@@ -46,12 +46,16 @@ INTERVALO_SONDEO EQU 300
 
 PAUSA_ESTADO_MS EQU 1000
 ; MAXIMO DE BYTES A LEER EN EL ARCHIVO lecturas.csv
-TAM_BUFFER_CSV EQU 4096
+TAM_BUFFER_CSV EQU 16384
 ; maximo de caracteres por linea del csv
 TAM_LINEA EQU 64
 
 ; espacio para el archivo resultados
-TAM_BUFFER_RES EQU 8192
+TAM_BUFFER_RES EQU 32768
+
+; soporte multi-sensor: sensor.ini + sensor0.ini..sensor9.ini
+MAX_SENSORES EQU 11
+TAM_SITIO    EQU 64
 
 FILA_ESTADO EQU 0
 COLOR_ESPERA EQU lightGray + (black * 16)
@@ -82,9 +86,10 @@ mMostrarEstado MACRO color, mensaje
     call MostrarEstado
 ENDM
 
-; Rempleza la 'X' inicial de las tres rutas con la letra detectada
+; Reemplaza la 'X' inicial de las rutas con la letra detectada
 mAsignarLetrasRutas MACRO letraReg
     mov rutaSensorIni, letraReg
+    mov rutaSensorNumIni, letraReg
     mov rutaLecturasCsv, letraReg
     mov rutaResultadosCsv, letraReg
 ENDM
@@ -128,18 +133,23 @@ bitUnidadActiva DWORD 0
 letraUnidad BYTE 0
 ; rutas dinamicas
 rutaSensorIni BYTE "X:\sensor.ini", 0
+rutaSensorNumIni BYTE "X:\sensor0.ini", 0
 rutaLecturasCsv BYTE "X:\lecturas.csv", 0
 rutaResultadosCsv BYTE "X:\resultados.csv", 0 
 
-; seccion y claves de sensor.ini
+; seccion y claves de sensor*.ini
 iniSeccion BYTE "sensor", 0
 iniClaveSitio BYTE "SITIO", 0
 iniClaveInterv BYTE "INTERVALO_MS", 0
 cadenaVacia BYTE 0
 
-; Valores leidos de sensor.ini
-nombreSitio BYTE 64 dup(0)
+; Valores del sensor activo y arreglos para multiples sensores
+nombreSitio BYTE TAM_SITIO DUP(0)
 intervaloMS DWORD 0
+totalSensores DWORD 0
+sensorActual DWORD 0
+sitiosSensores BYTE (MAX_SENSORES * TAM_SITIO) DUP(0)
+intervalosSensores DWORD MAX_SENSORES DUP(0)
 
 ; lectura de lecturas.csv valga la redundancia
 encabezadoEsperado BYTE "temperatura_c", 0
@@ -301,43 +311,118 @@ encontrada:
     ret
 DetectarNuevaUnidad ENDP
 
-CargarPerfilSensor PROC USES ecx edx
-    mAsignarLetrasRutas al
+;-------------------------------------------------------
+; IntentarCargarUnSensor
+; Recibe: EDX = OFFSET ruta de un archivo sensor*.ini
+; Si existe y tiene SITIO e INTERVALO_MS validos, lo guarda
+; en sitiosSensores/intervalosSensores y suma totalSensores.
+; Retorna: EAX = 1 si se cargo, 0 si no.
+;-------------------------------------------------------
+IntentarCargarUnSensor PROC USES ebx ecx edx esi edi
+    mov esi, edx
 
-    ; comprobar que X:\sensor.ini existe y no sea carpeta
-    INVOKE GetFileAttributesA, OFFSET rutaSensorIni
+    mov eax, totalSensores
+    cmp eax, MAX_SENSORES
+    jae unSensorInvalido
+
+    ; comprobar que el archivo existe y no sea carpeta
+    INVOKE GetFileAttributesA, esi
     cmp eax, INVALID_FILE_ATTRIBUTES
-    je perfilInvalido
+    je unSensorInvalido
     test eax, FILE_ATTRIBUTE_DIRECTORY
-    jnz perfilInvalido
+    jnz unSensorInvalido
 
-    ; leer sitio de sensor
+    ; destino en sitiosSensores[totalSensores * TAM_SITIO]
+    mov eax, totalSensores
+    shl eax, 6
+    mov edi, OFFSET sitiosSensores
+    add edi, eax
+
+    ; leer SITIO de [sensor]
     INVOKE GetPrivateProfileStringA,
         OFFSET iniSeccion,
         OFFSET iniClaveSitio,
         OFFSET cadenaVacia,
-        OFFSET nombreSitio,
-        SIZEOF nombreSitio,
-        OFFSET rutaSensorIni
+        edi,
+        TAM_SITIO,
+        esi
     cmp eax, 0
-    je perfilInvalido
+    je unSensorInvalido
 
-    ; leer intervalo ms de sensor
+    ; leer INTERVALO_MS de [sensor]
     INVOKE GetPrivateProfileIntA,
         OFFSET iniSeccion,
         OFFSET iniClaveInterv,
         0,
-        OFFSET rutaSensorIni
+        esi
     cmp eax, 0
-    jle perfilInvalido
-    mov intervaloMS, eax
+    jle unSensorInvalido
+
+    mov ebx, totalSensores
+    mov intervalosSensores[ebx * 4], eax
+    inc totalSensores
+
+    mov eax, 1
+    ret
+
+unSensorInvalido:
+    xor eax, eax
+    ret
+IntentarCargarUnSensor ENDP
+
+;-------------------------------------------------------
+; SeleccionarSensorActivo
+; Recibe: EAX = indice del sensor (0..totalSensores-1)
+; Copia su nombreSitio e intervaloMS a las variables activas.
+;-------------------------------------------------------
+SeleccionarSensorActivo PROC USES eax ecx edx esi edi
+    mov sensorActual, eax
+
+    mov edx, intervalosSensores[eax * 4]
+    mov intervaloMS, edx
+
+    shl eax, 6
+    mov esi, OFFSET sitiosSensores
+    add esi, eax
+    INVOKE Str_copy, esi, OFFSET nombreSitio
+    ret
+SeleccionarSensorActivo ENDP
+
+; Busca sensor.ini y sensor0.ini..sensor9.ini en la raiz de la unidad AL
+; Retorna EAX = 1 si encontro al menos un perfil valido, 0 si no.
+CargarPerfilSensor PROC USES ebx ecx edx
+    mov totalSensores, 0
+    mov sensorActual, 0
+    mAsignarLetrasRutas al
+
+    ; 1. Probar X:\sensor.ini
+    mov edx, OFFSET rutaSensorIni
+    call IntentarCargarUnSensor
+
+    ; 2. Probar X:\sensor0.ini hasta X:\sensor9.ini
+    mov bl, '0'
+bucleSensoresNum:
+    mov rutaSensorNumIni[9], bl
+    mov edx, OFFSET rutaSensorNumIni
+    call IntentarCargarUnSensor
+
+    inc bl
+    cmp bl, '9'
+    jbe bucleSensoresNum
+
+    cmp totalSensores, 0
+    je perfilInvalido
+
+    ; Activar el primer sensor encontrado para Etapa 2
+    xor eax, eax
+    call SeleccionarSensorActivo
 
     mov eax, 1
     ret
 
 perfilInvalido:
     xor eax, eax
-    ret    
+    ret
 CargarPerfilSensor ENDP
 
 ; Bloquea hasta que el bit de bitUnidadActiva vuelve a 0 
@@ -352,6 +437,8 @@ esperandoRetiro:
     mov mascaraAnterior, eax
     mov bitUnidadActiva, 0
     mov letraUnidad, 0
+    mov totalSensores, 0
+    mov sensorActual, 0
     ret
 EsperarRetiroUSB ENDP
 
@@ -507,9 +594,11 @@ leerEncabezado:
         OFFSET encabezadoEsperado
     jne csvInvalido
 
-    ; inicializar el buffer de resultados.csv
+    ; inicializar el buffer de resultados.csv y activar el primer sensor
     mov bytesResultados, 0
     mAgregarResultado encabezadoResultado
+    xor eax, eax
+    call SeleccionarSensorActivo
     mov numLectura, 0
 
 siguienteLectura:
@@ -517,10 +606,16 @@ siguienteLectura:
     cmp eax, 0
     je finLecturas
 
+    ; Si aparece otro "temperatura_c", cambiar al siguiente sensor cargado
+    INVOKE Str_compare,
+        OFFSET lineaActual,
+        OFFSET encabezadoEsperado
+    je cambiarSiguienteSensor
+
     inc numLectura
     mMostrarLectura numLectura, lineaActual
 
-    ; formatear "sitio, numero, temperatura_c" y agregar al buffer
+    ; formatear "sitio,numero,temperatura_c" y agregar al buffer
     INVOKE wsprintf,
         OFFSET lineaResultado,
         OFFSET fmtFilaResultado,
@@ -530,6 +625,18 @@ siguienteLectura:
     mAgregarResultado lineaResultado
 
     INVOKE Sleep, intervaloMS
+    jmp siguienteLectura
+
+cambiarSiguienteSensor:
+    mov eax, sensorActual
+    inc eax
+    cmp eax, totalSensores
+    jae finLecturas
+
+    call SeleccionarSensorActivo
+    mov numLectura, 0
+    INVOKE MostrarEstadoCodigo, ESTADO_DETECTADA
+    INVOKE Sleep, PAUSA_ESTADO_MS
     jmp siguienteLectura
 
 finLecturas:

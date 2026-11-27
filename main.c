@@ -30,18 +30,18 @@ int main(void) {
             Sleep(INTERVALO_SONDEO_MS);
         }
 
-        /* Etapa 2: USB detectada */
+        /* Etapa 2: USB detectada (primer sensor*.ini valido) */
         MostrarEstadoCodigo(ESTADO_DETECTADA);
         Sleep(PAUSA_ESTADO_MS);
 
-        /* Etapa 3: Abrir y leer lecturas.csv */
+        /* Etapa 3: Abrir y leer lecturas.csv (bloques separados por temperatura_c) */
         MostrarEstadoCodigo(ESTADO_LEYENDO);
         if (!AbrirYLeerCSV()) {
             MostrarEstadoCodigo(ESTADO_ERROR_ABRIR);
         } else {
             Sleep(PAUSA_ESTADO_MS);
 
-            /* Etapas 4 y 5: Mostrar lecturas y guardar resultados.csv */
+            /* Etapas 4 y 5: Mostrar lecturas por sensor y guardar resultados.csv */
             if (!ProcesarLecturasCSV()) {
                 MostrarEstadoCodigo(ESTADO_ERROR_ABRIR);
             } else if (!GuardarResultadosCSV()) {
