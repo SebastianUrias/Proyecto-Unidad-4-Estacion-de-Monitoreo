@@ -19,11 +19,35 @@ extern int  __stdcall ProcesarLecturasCSV(void);
 extern int  __stdcall GuardarResultadosCSV(void);
 extern void __stdcall EsperarRetiroUSB(void);
 
+/* Ejecuta las etapas 2 a 5 para la USB detectada y retorna el estado final */
+static int ejecutarSesion(void) {
+    /* Etapa 2: USB detectada (primer sensor*.ini valido) */
+    MostrarEstadoCodigo(ESTADO_DETECTADA);
+    Sleep(PAUSA_ESTADO_MS);
+
+    /* Etapa 3: Abrir y leer lecturas.csv */
+    MostrarEstadoCodigo(ESTADO_LEYENDO);
+    if (!AbrirYLeerCSV()) {
+        return ESTADO_ERROR_ABRIR;
+    }
+    Sleep(PAUSA_ESTADO_MS);
+
+    /* Etapas 4 y 5: Procesar mediciones por sensor y guardar resultados.csv */
+    if (!ProcesarLecturasCSV()) {
+        return ESTADO_ERROR_ABRIR;
+    }
+    if (!GuardarResultadosCSV()) {
+        return ESTADO_ERROR_ESCRIBIR;
+    }
+    return ESTADO_FINAL;
+}
+
 int main(void) {
     InicializarEstacion();
 
     while (1) {
         /* Etapa 1: Esperar */
+        /* Etapa 1: Esperar memoria USB */
         MostrarEstadoCodigo(ESTADO_ESPERA);
 
         while (DetectarNuevaUnidad() == 0) {
@@ -33,6 +57,8 @@ int main(void) {
         /* Etapa 2: USB detectada (primer sensor*.ini valido) */
         MostrarEstadoCodigo(ESTADO_DETECTADA);
         Sleep(PAUSA_ESTADO_MS);
+        /* Etapas 2-5: Procesar sesion y mostrar resultado o error */
+        MostrarEstadoCodigo(ejecutarSesion());
 
         /* Etapa 3: Abrir y leer lecturas.csv (bloques separados por temperatura_c) */
         MostrarEstadoCodigo(ESTADO_LEYENDO);
@@ -52,6 +78,7 @@ int main(void) {
         }
 
         /* Etapa 6: Esperar retiro de la USB */
+        /* Etapa 6: Mantener estado hasta retirar la memoria */
         EsperarRetiroUSB();
     }
 
