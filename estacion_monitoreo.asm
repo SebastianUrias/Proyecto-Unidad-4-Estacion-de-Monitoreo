@@ -54,8 +54,9 @@ TAM_LINEA EQU 64
 TAM_BUFFER_RES EQU 32768
 
 ; soporte multi-sensor: sensor.ini + sensor0.ini..sensor9.ini
-MAX_SENSORES EQU 11
-TAM_SITIO    EQU 64
+MAX_SENSORES      EQU 11
+TAM_SITIO         EQU 64
+INDICE_DIGITO_INI EQU 9
 
 FILA_ESTADO EQU 0
 COLOR_ESPERA EQU lightGray + (black * 16)
@@ -127,10 +128,7 @@ msgFinal       BYTE "Proceso terminado. Puede retirar la USB.", 0
 msgErrAbrir    BYTE "Error al abrir lecturas.csv", 0
 msgErrEscribir BYTE "Error al escribir resultados.csv", 0
 mascaraAnterior DWORD 0
-mascaraActual DWORD 0
-nuevasUnidades DWORD 0
 bitUnidadActiva DWORD 0
-letraUnidad BYTE 0
 ; rutas dinamicas
 rutaSensorIni BYTE "X:\sensor.ini", 0
 rutaSensorNumIni BYTE "X:\sensor0.ini", 0
@@ -144,25 +142,23 @@ iniClaveInterv BYTE "INTERVALO_MS", 0
 cadenaVacia BYTE 0
 
 ; Valores del sensor activo y arreglos para multiples sensores
-nombreSitio BYTE TAM_SITIO DUP(0)
+ptrSitioActual DWORD OFFSET sitiosSensores
 intervaloMS DWORD 0
 totalSensores DWORD 0
 sensorActual DWORD 0
 sitiosSensores BYTE (MAX_SENSORES * TAM_SITIO) DUP(0)
 intervalosSensores DWORD MAX_SENSORES DUP(0)
 
-; lectura de lecturas.csv valga la redundancia
+; lectura de lecturas.csv
 encabezadoEsperado BYTE "temperatura_c", 0
-hArchivoLecturas DWORD INVALID_HANDLE_VALUE
 bytesLeidos DWORD 0
 bufferLecturas BYTE TAM_BUFFER_CSV DUP (0)
 lineaActual BYTE TAM_LINEA DUP(0)
 numLectura DWORD 0
 
-; generacio y escritura de resultados.csv
+; generacion y escritura de resultados.csv
 encabezadoResultado BYTE "sitio,numero,temperatura_c", 0Dh, 0Ah, 0
 fmtFilaResultado BYTE "%s,%u,%s", 0Dh, 0Ah, 0
-harchivoResultados DWORD INVALID_HANDLE_VALUE
 bufferResultados BYTE TAM_BUFFER_RES DUP(0)
 bytesResultados DWORD 0
 bytesEscritos DWORD 0
@@ -212,7 +208,7 @@ mostrarDetectada:
     mPrepararLineaColor COLOR_DETECTADA
     mov edx, OFFSET msgDetectada
     call WriteString
-    mov edx, OFFSET nombreSitio
+    mov edx, ptrSitioActual
     call WriteString
     ret
 
@@ -233,7 +229,7 @@ mostrarErrEscribir:
     ret
 MostrarEstadoCodigo ENDP
 
-; Borra el renglon completo con fondo negro, elimina caractares sobrantes
+; Borra el renglon completo con fondo negro, elimina caracteres sobrantes
 ; y el fondo azul de "Leyendo" y deja el cursor en (0, FILA_ESTADO)
 LimpiarLineaEstado PROC USES EAX EDX
     mov eax, COLOR_ESPERA
@@ -253,36 +249,29 @@ MostrarEstado PROC USES EAX EDX
 MostrarEstado ENDP
 
 
-; Compara getlogicaldrives contra mascaraAnterior
-; si aparece una unidad nueva, guarda bitUnidadActiva y 
-; letraUnidad y retorna la letra en AL, si no AL = 0
-DetectarNuevaUnidad PROC STDCALL USES ebx ecx edx
+; Compara GetLogicalDrives contra mascaraAnterior.
+; Si aparece una unidad nueva valida, guarda bitUnidadActiva
+; y retorna la letra en EAX (AL); si no, retorna 0.
+DetectarNuevaUnidad PROC STDCALL USES ebx ecx edx esi
     INVOKE GetLogicalDrives
-    mov mascaraActual, eax
-
-    ; nuevasUnidades = mascaraActual and (not mascaraAnterior)
     mov edx, mascaraAnterior
+    mov mascaraAnterior, eax    ; actualizar mascara conocida
+
+    ; esi = mascaraActual AND (NOT mascaraAnterior)
     not edx
     and eax, edx
-    mov nuevasUnidades, eax
-
-    ; Actua;izar mascara conocida
-    mov eax, mascaraActual
-    mov mascaraAnterior, eax
-
-    cmp nuevasUnidades, 0
-    je noHayNueva
+    jz noHayNueva
+    mov esi, eax
 
     ; pausa mientras windows monta el volumen USB
     INVOKE Sleep, ESPERA_MONTAJE_MS
 
-
-    ; Buscar una unidad nueva que tenga sensor.ini valido
+    ; Buscar una unidad nueva que tenga sensor*.ini valido
     mov ebx, 1
     xor ecx, ecx
 
 buscarBit:
-    test nuevasUnidades, ebx
+    test esi, ebx
     jz siguienteBit
 
     mov eax,ecx
@@ -307,7 +296,6 @@ encontrada:
     mov eax, ecx
     ; se convierte el indice a letra ASCII
     add al, 'A'
-    mov letraUnidad, al
     ret
 DetectarNuevaUnidad ENDP
 
@@ -373,18 +361,17 @@ IntentarCargarUnSensor ENDP
 ;-------------------------------------------------------
 ; SeleccionarSensorActivo
 ; Recibe: EAX = indice del sensor (0..totalSensores-1)
-; Copia su nombreSitio e intervaloMS a las variables activas.
+; Actualiza ptrSitioActual e intervaloMS sin copiar texto.
 ;-------------------------------------------------------
-SeleccionarSensorActivo PROC USES eax ecx edx esi edi
+SeleccionarSensorActivo PROC USES eax edx
     mov sensorActual, eax
 
     mov edx, intervalosSensores[eax * 4]
     mov intervaloMS, edx
 
     shl eax, 6
-    mov esi, OFFSET sitiosSensores
-    add esi, eax
-    INVOKE Str_copy, esi, OFFSET nombreSitio
+    add eax, OFFSET sitiosSensores
+    mov ptrSitioActual, eax
     ret
 SeleccionarSensorActivo ENDP
 
@@ -392,7 +379,6 @@ SeleccionarSensorActivo ENDP
 ; Retorna EAX = 1 si encontro al menos un perfil valido, 0 si no.
 CargarPerfilSensor PROC USES ebx ecx edx
     mov totalSensores, 0
-    mov sensorActual, 0
     mAsignarLetrasRutas al
 
     ; 1. Probar X:\sensor.ini
@@ -402,7 +388,7 @@ CargarPerfilSensor PROC USES ebx ecx edx
     ; 2. Probar X:\sensor0.ini hasta X:\sensor9.ini
     mov bl, '0'
 bucleSensoresNum:
-    mov rutaSensorNumIni[9], bl
+    mov rutaSensorNumIni[INDICE_DIGITO_INI], bl
     mov edx, OFFSET rutaSensorNumIni
     call IntentarCargarUnSensor
 
@@ -436,7 +422,6 @@ esperandoRetiro:
     ; actualizar mascara y limpiar estado de unidad activa
     mov mascaraAnterior, eax
     mov bitUnidadActiva, 0
-    mov letraUnidad, 0
     mov totalSensores, 0
     mov sensorActual, 0
     ret
@@ -445,9 +430,8 @@ EsperarRetiroUSB ENDP
 ; abre X:\lecturas.csv con CreateFile y lee con ReadFile
 ; registra los bytes leidos y cierra el handle
 ; retorna en eax 1 si tuvo exito y 0 si hubo error
-AbrirYLeerCSV PROC STDCALL USES ebx ecx edx
+AbrirYLeerCSV PROC STDCALL USES ebx ecx edx esi
     mov bytesLeidos, 0
-    mov hArchivoLecturas, INVALID_HANDLE_VALUE
 
     INVOKE CreateFile,
         OFFSET rutaLecturasCsv,
@@ -459,10 +443,10 @@ AbrirYLeerCSV PROC STDCALL USES ebx ecx edx
         NULL
     cmp eax, INVALID_HANDLE_VALUE
     je errorAbrirCSV
-    mov hArchivoLecturas, eax
+    mov esi, eax
 
     INVOKE ReadFile,
-        hArchivoLecturas,
+        esi,
         OFFSET bufferLecturas,
         TAM_BUFFER_CSV,
         OFFSET bytesLeidos,
@@ -471,8 +455,7 @@ AbrirYLeerCSV PROC STDCALL USES ebx ecx edx
     mov ebx, eax
 
     ; cerrar el archivo
-    INVOKE CloseHandle, hArchivoLecturas
-    mov hArchivoLecturas, INVALID_HANDLE_VALUE
+    INVOKE CloseHandle, esi
 
     ; se compara para ver si fallo
     cmp ebx,0
@@ -539,10 +522,8 @@ avanzarSinGuardar:
     jmp bucleCopia
 
 terminarLinea:
-    ; recorta espacios o tabs al final de la llamada
+    ; recorta espacios o tabs al final de la linea
 recortarFinal:
-    cmp ecx, 0
-    je buscarInicio
     dec edi
     mov al, [edi]
     cmp al, ' '
@@ -594,11 +575,9 @@ leerEncabezado:
         OFFSET encabezadoEsperado
     jne csvInvalido
 
-    ; inicializar el buffer de resultados.csv y activar el primer sensor
+    ; inicializar el buffer de resultados.csv (sensor 0 ya fue activado al detectar USB)
     mov bytesResultados, 0
     mAgregarResultado encabezadoResultado
-    xor eax, eax
-    call SeleccionarSensorActivo
     mov numLectura, 0
 
 siguienteLectura:
@@ -619,7 +598,7 @@ siguienteLectura:
     INVOKE wsprintf,
         OFFSET lineaResultado,
         OFFSET fmtFilaResultado,
-        OFFSET nombreSitio,
+        ptrSitioActual,
         numLectura,
         OFFSET lineaActual
     mAgregarResultado lineaResultado
@@ -651,34 +630,34 @@ ProcesarLecturasCSV ENDP
 ; recibe edx con una cadena terminada en 0
 ; copia la cadena al final de bufferResultados y actualiza
 ; bytesResultados sin rebasar TAM_BUFFER_RES
-AgregarCadenaResultados PROC USES eax edx edi
+AgregarCadenaResultados PROC USES eax ecx edx edi
+    mov ecx, bytesResultados
     mov edi, OFFSET bufferResultados
-    add edi, bytesResultados
+    add edi, ecx
 
 copiarCharRes:
     mov al, [edx]
     cmp al, 0
     je finCopiaRes
-    cmp bytesResultados, TAM_BUFFER_RES
+    cmp ecx, TAM_BUFFER_RES
     jae finCopiaRes
     mov [edi], al
     inc edx
     inc edi
-    inc bytesResultados
+    inc ecx
     jmp copiarCharRes
 
 finCopiaRes:
+    mov bytesResultados, ecx
     ret
-
 AgregarCadenaResultados ENDP
 
-; guarda o remplaza resultados.csv
+; guarda o reemplaza resultados.csv
 ; escribe en bufferResultados con WriteFile, cierra el handle
 ; y verifica que bytesEscritos sea igual a bytesResultados
 ; retorna en EAX 1 si es un exito y 0 si hubo error
-GuardarResultadosCSV PROC STDCALL USES ebx ecx edx
+GuardarResultadosCSV PROC STDCALL USES ebx ecx edx esi
     mov bytesEscritos, 0
-    mov harchivoResultados, INVALID_HANDLE_VALUE
 
     INVOKE CreateFile,
         OFFSET rutaResultadosCsv,
@@ -690,10 +669,10 @@ GuardarResultadosCSV PROC STDCALL USES ebx ecx edx
         NULL
     cmp eax, INVALID_HANDLE_VALUE
     je errorEscribirCSV
-    mov harchivoResultados, eax
+    mov esi, eax
 
     INVOKE WriteFile,
-        harchivoResultados,
+        esi,
         OFFSET bufferResultados,
         bytesResultados,
         OFFSET bytesEscritos,
@@ -702,8 +681,7 @@ GuardarResultadosCSV PROC STDCALL USES ebx ecx edx
     mov ebx, eax
 
     ; cierra el handle
-    INVOKE CloseHandle, harchivoResultados
-    mov harchivoResultados, INVALID_HANDLE_VALUE
+    INVOKE CloseHandle, esi
 
     cmp ebx, 0
     je errorEscribirCSV
