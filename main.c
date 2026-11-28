@@ -8,7 +8,7 @@
 #define ESTADO_ERROR_ESCRIBIR 6
 
 #define INTERVALO_SONDEO_MS   300
-#define PAUSA_ESTADO_MS       1000
+#define PAUSA_ESTADO_MS       4000
 
 /* Procedimientos en estacion_monitoreo.asm (convencion STDCALL) */
 extern void __stdcall InicializarEstacion(void);

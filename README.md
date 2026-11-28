@@ -30,9 +30,9 @@ Coloca en la **raíz** de la memoria USB los archivos `sensor.ini` (o varios per
 - **`lecturas.csv`** *(si usas varios archivos `sensor*.ini`, cada bloque nuevo se separa repitiendo el encabezado `temperatura_c`)*:
   ```csv
   temperatura_c
-  24.6
-  24.8
-  25.1
+  24
+  25
+  26
   ```
 
 ### 3. Ejecución en Visual Studio 2026
